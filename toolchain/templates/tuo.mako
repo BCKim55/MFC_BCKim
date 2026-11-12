@@ -45,10 +45,11 @@ export HSA_XNACK=0
     % else:
         (set -x; flux run \
             --nodes=${nodes} --ntasks=${tasks_per_node * nodes} \
-            -o spindle.level=off ${'--exclusive' if engine == 'batch' else ''} \
+            -o spindle.level=off ${'--exclusive' if engine == 'batch' or tasks_per_node > 1 else ''} \
             % if gpu_enabled:
                 --gpus-per-task 1 \
             % endif
+            <%text>${MFC_GPU_SLOT:+env ROCR_VISIBLE_DEVICES=$MFC_GPU_SLOT}</%text> \
             ${profiler} "${target.get_install_binpath(case)}")
     % endif
 
