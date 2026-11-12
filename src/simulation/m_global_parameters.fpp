@@ -524,6 +524,8 @@ contains
         stats_wrt = .false.
         t_stats_start = 0._wp
         many_ib_patch_parallelism = .false.
+        ib_second_order_vel = .false.
+        ib_ip_min_dist = 0._wp
 
         ! Bubble modeling (sim-specific)
         bubble_model = 1
