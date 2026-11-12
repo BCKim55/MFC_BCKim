@@ -315,7 +315,7 @@ contains
             else
                 tcfl_dt = cfl_target*(dx(j)**2._wp)*rho_cv/max(k_mix, sgm_eps)
             end if
-            max_dt(4) = tcfl_dt
+            max_dt(4) = tcfl_dt/num_dims
         end if
 
     end subroutine s_compute_dt_from_cfl
