@@ -59,7 +59,8 @@ module m_data_output
 
     !> Per-body history files, one fixed-width text record per body per recorded step (s_write_ib_record): reals per record, and the
     !! units held open for the run (-1 until the first write)
-    integer, parameter  :: IB_FORCE_NF = 19, IB_HEAT_NF = 5
+    integer, parameter  :: IB_FORCE_NF = 19, IB_HEAT_NF = 5, IB_MOM_NF = ib_nmom - 5
+    integer             :: ib_mom_file = -1                 !< D/ib_moments.dat
     integer             :: ib_hist_file = -1                !< D/ib_forces.dat
     integer             :: ib_heat_file = -1                !< D/ib_heat.dat
     integer             :: probe_unit(num_probes_max) = -1  !< File units of the D/probe<i>_prim.dat files
@@ -1301,10 +1302,11 @@ contains
     !! on a restart every row beneath it would be missing as well.
     impure subroutine s_write_ib_history(t_step)
 
-        integer, intent(in) :: t_step
-        real(wp)            :: ib_buf(ib_state_nfields)
-        integer             :: i, ib_idx, n_write, row
-        logical             :: wrt_force
+        integer, intent(in)   :: t_step
+        real(wp)              :: ib_buf(ib_state_nfields)
+        integer               :: i, ib_idx, n_write, row
+        logical               :: wrt_force
+        real(wp), allocatable :: mom_g(:,:)
 
         wrt_force = ib_force_wrt
         if (.not. (wrt_force .or. ib_heat_wrt)) return
@@ -1327,6 +1329,23 @@ contains
 
         if (wrt_force) call s_open_ib_history(ib_hist_file, 'ib_forces', IB_FORCE_NF)
         if (ib_heat_wrt) call s_open_ib_history(ib_heat_file, 'ib_heat', IB_HEAT_NF)
+        if (wrt_force) then
+            ! WIP moments: sum the ranks' partials by global id; rank 0 writes
+            call s_open_ib_history(ib_mom_file, 'ib_moments', IB_MOM_NF)
+            $:GPU_UPDATE(host='[ib_face_ft]')
+            allocate (mom_g(ib_nmom - 6, num_gbl_ibs))
+            mom_g = 0._wp
+            do i = 1, num_ibs
+                mom_g(:,patch_ib(i)%gbl_patch_id) = mom_g(:,patch_ib(i)%gbl_patch_id) + ib_face_ft(7:ib_nmom,i)
+            end do
+            call s_mpi_allreduce_vectors_sum(mom_g, mom_g, ib_nmom - 6, num_gbl_ibs)
+            if (proc_rank == 0) then
+                do i = 1, num_gbl_ibs
+                    call s_write_ib_record(ib_mom_file, row, i, [mytime, mom_g(:,i)])
+                end do
+            end if
+            deallocate (mom_g)
+        end if
 
         do i = 1, n_write
             ib_idx = i
@@ -1440,6 +1459,7 @@ contains
 
         call s_close_unit(ib_hist_file)
         call s_close_unit(ib_heat_file)
+        call s_close_unit(ib_mom_file)
 
     contains
 

@@ -257,7 +257,10 @@ module m_ibm
     integer, allocatable          :: ho_reqs(:), ho_recv_nbrs(:), ho_gain_gid(:), ho_gain_from(:), ho_gain_slot(:)
     private :: ho_send_buf, ho_recv_bufs, ho_reqs, ho_recv_nbrs, ho_gain_gid, ho_gain_from, ho_gain_slot
 
-    !> Force (1:3) and torque (4:6) on each local IB from the fluid-body face fluxes of the last RHS evaluation
+    !> Force (1:3) and torque (4:6) on each local IB from the fluid-body face fluxes of the last RHS evaluation, then (WIP)
+    !! conductive heat (7), total energy flux (8), and stresslet xx yy zz xy xz yz, H x y z, K xx yy zz xy xz yz with r at the face
+    !! centre (9:23) and r projected onto the circle/sphere (24:38)
+    integer, parameter                    :: ib_nmom = 38
     real(wp), allocatable, dimension(:,:) :: ib_face_ft
     $:GPU_DECLARE(create='[ib_face_ft]')
     !> amr_subcycle: the fine levels' impulse less the covered coarse faces' over the step, per local IB (as ib_face_ft)
@@ -349,7 +352,7 @@ contains
         if (num_procs > 1) call s_setup_ib_force_comm()
 #endif
 
-        @:ALLOCATE(ib_face_ft(6, num_local_ibs_max), ib_ft_sub(6, num_local_ibs_max))
+        @:ALLOCATE(ib_face_ft(ib_nmom, num_local_ibs_max), ib_ft_sub(6, num_local_ibs_max))
         ib_face_ft = 0._wp; ib_ft_sub = 0._wp
         $:GPU_UPDATE(device='[ib_face_ft, ib_ft_sub]')
 
@@ -4399,7 +4402,10 @@ contains
         integer :: i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g
         integer :: j0, k0, l0, fj, fk, fl, ibm, jl, kl, ll, sd, bw, cov, cv, nc, sh, c
         logical :: has_src, has_src_E, do_ft, all_ibs, dual_pass, hatR, fine, heat, covd, sub, ft, keep, mass
-        real(wp) :: wm
+        real(wp) :: wm, fc, fe, rn
+        real(wp), dimension(3) :: rp
+        real(wp), dimension(15) :: mv
+        integer :: v
 
         do_ft = moving_immersed_boundary_flag .or. ib_state_wrt .or. ib_force_wrt
         if (num_ibs == 0 .or. .not. (do_ft .or. ib_exchange)) return
@@ -4440,7 +4446,7 @@ contains
         if (do_ft .and. idir == 1 .and. .not. fine) then
             $:GPU_PARALLEL_LOOP(private='[i, l]', collapse=2)
             do i = 1, num_ibs
-                do l = 1, 6
+                do l = 1, ib_nmom
                     ib_face_ft(l, i) = 0._wp
                 end do
             end do
@@ -4461,7 +4467,8 @@ contains
         ! Face (j, k, l) lies between that cell and the next one along idir
         $:GPU_PARALLEL_LOOP(collapse=3, private='[i, j, k, l, jn, kn, ln, ci, cj, ck, side, ib_id, ib_tmp, xp, yp, zp, g, area, &
                             & f, r, tq, vb, e_n, cyl, mom_f, mom_c, vn, th, f_E, f_m, f_mom, hatR, fj, fk, fl, ibm, jl, kl, ll, &
-                            & covd, sh, ft, keep]', firstprivate='[fine, heat, mass, cov, cv, nc, sd, bw, sub, wt, wm]')
+                            & covd, sh, ft, keep, fc, fe, rn, rp, mv, v]', firstprivate='[fine, heat, mass, cov, cv, nc, sd, bw, &
+                            & sub, wt, wm]')
         do l = l0, p
             do k = k0, n
                 do j = j0, m
@@ -4576,6 +4583,37 @@ contains
                                         ib_ft_sub(i + 3, ib_id) = ib_ft_sub(i + 3, ib_id) + wt*tq(i)
                                     end if
                                 end do
+                                if (.not. (fine .and. sub)) then
+                                    ! WIP moments: conductive and total energy flux into the body
+                                    fc = 0._wp
+                                    if (has_src_E) fc = real(side, wp)*area*flux_src_rs_vf(j, k, l, eqn_idx%E)
+                                    fe = fc + real(side, wp)*area*f_ib_face_flux(hatR, j, k, l, eqn_idx%E)
+                                    $:GPU_ATOMIC(atomic='update')
+                                    ib_face_ft(7, ib_id) = ib_face_ft(7, ib_id) + fc
+                                    $:GPU_ATOMIC(atomic='update')
+                                    ib_face_ft(8, ib_id) = ib_face_ft(8, ib_id) + fe
+                                    $:GPU_LOOP(parallelism='[seq]')
+                                    do v = 0, 1
+                                        rp = r
+                                        if (v == 1 .and. (patch_ib(ib_id)%geometry == ib_circle &
+                                            & .or. patch_ib(ib_id)%geometry == ib_sphere)) then
+                                            rn = sqrt(r(1)**2 + r(2)**2 + r(3)**2)
+                                            if (rn > 0._wp) rp = r*patch_ib(ib_id)%radius/rn
+                                        end if
+                                        mv(1) = rp(1)*f(1); mv(2) = rp(2)*f(2); mv(3) = rp(3)*f(3)
+                                        mv(4) = 0.5_wp*(rp(1)*f(2) + rp(2)*f(1))
+                                        mv(5) = 0.5_wp*(rp(1)*f(3) + rp(3)*f(1))
+                                        mv(6) = 0.5_wp*(rp(2)*f(3) + rp(3)*f(2))
+                                        mv(7:9) = rp*fc
+                                        mv(10) = rp(1)**2*fc; mv(11) = rp(2)**2*fc; mv(12) = rp(3)**2*fc
+                                        mv(13) = rp(1)*rp(2)*fc; mv(14) = rp(1)*rp(3)*fc; mv(15) = rp(2)*rp(3)*fc
+                                        $:GPU_LOOP(parallelism='[seq]')
+                                        do i = 1, 15
+                                            $:GPU_ATOMIC(atomic='update')
+                                            ib_face_ft(8 + 15*v + i, ib_id) = ib_face_ft(8 + 15*v + i, ib_id) + mv(i)
+                                        end do
+                                    end do
+                                end if
                             end if
                             if (heat .and. (all_ibs .or. patch_ib(ib_id)%thermal_bc == 3) &
                                 & .and. merge(patch_ib(ib_id)%moving_ibm == 0, .not. covd .or. patch_ib(ib_id)%moving_ibm > 0, &
