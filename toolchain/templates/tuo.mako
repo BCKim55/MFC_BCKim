@@ -40,11 +40,12 @@ export HSA_XNACK=0
         ## greedy:0: with fewer ranks than sockets, mpibind otherwise lets a rank run on a socket away from its GPU.
         (set -x; flux run \
             --nodes=${nodes} --ntasks=${tasks_per_node * nodes} \
-            -o spindle.level=off --exclusive \
+            -o spindle.level=off ${'--exclusive' if engine == 'batch' or tasks_per_node > 1 else ''} \
             % if gpu_enabled:
                 --gpus-per-task 1 \
                 -o mpibind=greedy:0 \
             % endif
+            <%text>${MFC_GPU_SLOT:+env ROCR_VISIBLE_DEVICES=$MFC_GPU_SLOT}</%text> \
             ${profiler} "${target.get_install_binpath(case)}")
     % endif
 
