@@ -24,7 +24,7 @@ dx = D / a.cpd
 N = round(a.H * a.cpd)
 L = N * dx
 U = 0.5 * a.gdot * L
-dt = min(0.3 * dx / (1.0 + U), 0.2 * dx**2 / a.nu)
+dt = min(0.3 * dx / (1.0 + U), 0.12 * dx**2 / a.nu)  # 0.2 is unstable in 3D (checkerboard at D/dx = 40)
 steps = math.ceil(a.tnu * L**2 / a.nu / dt)
 stride = max(steps // 400, 1)
 steps = stride * math.ceil(steps / stride)
